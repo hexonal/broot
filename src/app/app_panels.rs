@@ -400,6 +400,25 @@ impl AppPanelsAndInputs {
         }
     }
 
+    /// reopen, as the leftmost one, a panel previously closed by
+    /// `panel_right_no_open`, without moving the focus away from
+    /// the panel currently active
+    pub fn reopen_leftmost_panel(
+        &mut self,
+        state: Box<dyn PanelState>,
+        con: &AppContext,
+    ) {
+        let active_panel_id = self.panels.panels[self.active_panel_idx()].id;
+        self.panels.active_panel_idx = 0;
+        let _ = self.new_panel(state, PanelPurpose::None, HDir::Left, false, con);
+        self.panels.active_panel_idx = self
+            .panels
+            .panels
+            .iter()
+            .position(|p| p.id == active_panel_id)
+            .unwrap_or(0);
+    }
+
     // ----------------------------------------------------
     // event handling
 

@@ -24,6 +24,7 @@ use {
             Either,
         },
         terminal,
+        tree::TreeOptions,
         verb::Internal,
         watcher::Watcher,
     },
@@ -48,10 +49,23 @@ use {
     },
 };
 
+/// what's needed to reopen, in place, a panel that `panel_right_no_open`
+/// had to close for lack of room
+struct ClosedPanel {
+    root: PathBuf,
+    selection: Option<PathBuf>,
+    tree_options: TreeOptions,
+}
+
 /// The GUI
 pub struct App {
     /// the panels of the application, with their inputs
     panels: AppPanelsAndInputs,
+
+    /// the last panel automatically closed by `panel_right_no_open`, kept
+    /// around so that a following escape, if nothing else happened, can
+    /// bring it back instead of being a no-op (or quitting)
+    last_closed_panel: Option<ClosedPanel>,
 
     /// whether the app is in the (uncancellable) process of quitting
     quitting: bool,
@@ -98,6 +112,7 @@ impl App {
         let watcher = Watcher::new(tx_seqs.clone());
         Ok(Self {
             panels,
+            last_closed_panel: None,
             quitting: false,
             launch_at_end: None,
             shared_root: None,
@@ -117,6 +132,17 @@ impl App {
         con: &mut AppContext,
     ) -> Result<(), ProgramError> {
         info!("app applying command: {:?}", cmd);
+        if !matches!(
+            cmd,
+            Command::Internal {
+                internal: Internal::back | Internal::escape,
+                ..
+            }
+        ) {
+            // any action other than escaping/going back drops the
+            // opportunity to bring back an auto-closed panel
+            self.last_closed_panel = None;
+        }
         let is_input_invocation = cmd.is_verb_invocated_from_input();
         let cmd_result = self
             .panels
@@ -247,7 +273,15 @@ impl App {
                         // we either move to the right or close the leftest panel
                         new_active_panel_idx =
                             if self.panels.active_panel_idx() + 1 == self.panels.len() {
-                                self.panels.close(0, con);
+                                let leftest = self.panels.panel_by_idx_unchecked(0).state();
+                                let closed_panel = leftest.tree_root().map(|root| ClosedPanel {
+                                    root: root.to_path_buf(),
+                                    selection: leftest.selected_path().map(|p| p.to_path_buf()),
+                                    tree_options: leftest.tree_options(),
+                                });
+                                if self.panels.close(0, con) {
+                                    self.last_closed_panel = closed_panel;
+                                }
                                 None
                             } else {
                                 Some(self.panels.active_panel_idx() + 1)
@@ -371,6 +405,27 @@ impl App {
                     let screen = self.panels.screen();
                     self.panels.mut_state().refresh(screen, con);
                     self.panels.refresh_input_status(app_state, panel_skin, con);
+                } else if let Some(closed) = self.last_closed_panel.take() {
+                    // nothing left to pop: bring back the panel that was
+                    // automatically closed, instead of quitting or doing nothing
+                    let screen = self.panels.screen();
+                    match BrowserState::new(
+                        closed.root,
+                        closed.tree_options,
+                        screen,
+                        con,
+                        &Dam::unlimited(),
+                    ) {
+                        Ok(mut state) => {
+                            if let Some(selection) = &closed.selection {
+                                state.tree.try_select_path(selection);
+                            }
+                            self.panels.reopen_leftmost_panel(Box::new(state), con);
+                        }
+                        Err(e) => {
+                            warn!("could not reopen closed panel: {e}");
+                        }
+                    }
                 } else if con.quit_on_last_cancel {
                     self.quitting = true;
                 }
